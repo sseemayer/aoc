@@ -10,5 +10,6 @@ anyhow = "1"
 aoc = { path = "../aoc/" }
 colored = "3.1.1"
 lazy_static = "1.5.1"
+num-complex = "0.4.6"
 regex = "1.13.2"
 thiserror = "1"

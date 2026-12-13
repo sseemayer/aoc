@@ -299,6 +299,7 @@ dependencies = [
  "lazy_static",
  "num-complex 0.4.6",
  "regex",
+ "strum",
  "thiserror 1.0.69",
 ]
 

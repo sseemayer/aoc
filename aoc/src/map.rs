@@ -41,6 +41,16 @@ impl<T> IntCoord for T where
 /// Trait for types that can correspond to map tiles
 pub trait MapTile: std::fmt::Display + Sized + Clone {}
 
+impl ParseMapTile for char {
+    fn from_char(c: char) -> Option<Self> {
+        if c == ' ' {
+            None
+        } else {
+            Some(c)
+        }
+    }
+}
+
 // auto-implement for types that meet requirements
 impl<T> MapTile for T where T: std::fmt::Display + Sized + Clone {}
 
@@ -710,16 +720,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    impl ParseMapTile for char {
-        fn from_char(c: char) -> Option<Self> {
-            if c == ' ' {
-                None
-            } else {
-                Some(c)
-            }
-        }
-    }
 
     fn assert_map_eq<I, T>(a: &Map<[I; 2], T>, b: &Map<[I; 2], T>)
     where

@@ -5,7 +5,7 @@ use std::{
     str::FromStr,
 };
 
-use anyhow::{Context, Error, Result, anyhow, bail};
+use anyhow::{Context, Error, Result, bail};
 use aoc::{direction::Direction, map::ParseMapTile, symmetric::Symmetric};
 use colored::Colorize;
 use lazy_static::lazy_static;
@@ -80,7 +80,7 @@ impl MundaneMap {
         // from all nodes, perform BFS to find shortest distances to all tiles
         for a in &nodes {
             let mut queue: VecDeque<([i32; 2], usize)> = VecDeque::new();
-            let mut seen: HashSet<[i32; 2]> = HashSet::new();
+            let mut seen: HashSet<[i32; 2]> = HashSet::from([*a]);
             queue.push_back((*a, 0));
 
             while let Some((b, dist)) = queue.pop_front() {
@@ -89,7 +89,7 @@ impl MundaneMap {
                 let min_dist = shortest_distances
                     .entry(Symmetric::new(*a, b))
                     .or_insert(dist);
-                *min_dist = dist.min(dist);
+                *min_dist = (*min_dist).min(dist);
 
                 for direction in Direction::iter() {
                     let [di, dj] = direction.dpos();
@@ -200,6 +200,45 @@ impl Database {
         recursive_maps: HashMap<char, RecursiveMap>,
         mundane_maps: HashMap<char, MundaneMap>,
     ) -> Result<Self> {
+        let reference = mundane_maps.get(&'T').context("Missing room T")?;
+        let ([imin, jmin], [imax, jmax]) = reference.get_extent();
+        let size = imax - imin + 1;
+        if imin != 0 || jmin != 0 || size < 3 || size % 2 == 0 || jmax + 1 != size {
+            bail!("Room maps must be odd-sized squares of size at least 3");
+        }
+        for (&name, map) in &mundane_maps {
+            if map.get_extent() != ([0, 0], [size - 1, size - 1]) {
+                bail!("Room '{name}' has an inconsistent mundane map size");
+            }
+            for i in 0..size {
+                for j in 0..size {
+                    let tile = map.get(&[i, j]).context("Missing mundane map tile")?;
+                    if i == 0 || j == 0 || i == size - 1 || j == size - 1 {
+                        let door = ((i == 0 || i == size - 1) && j == size / 2)
+                            || ((j == 0 || j == size - 1) && i == size / 2);
+                        if (*tile == MundaneTile::Empty) != door {
+                            bail!("Room '{name}' must have one centered door on each side");
+                        }
+                    }
+                }
+            }
+        }
+        for (&name, map) in &recursive_maps {
+            if map.get_extent() != ([0, 0], [size - 1, size - 1]) {
+                bail!("Room '{name}' has an inconsistent recursive map size");
+            }
+            for i in 0..size {
+                for j in 0..size {
+                    let tile = map.get(&[i, j]).context("Missing recursive map tile")?;
+                    if !mundane_maps.contains_key(tile) || !recursive_maps.contains_key(tile) {
+                        bail!("Room '{name}' refers to unknown room '{tile}'");
+                    }
+                }
+            }
+        }
+        if recursive_maps.len() != mundane_maps.len() {
+            bail!("Each room must have both maps");
+        }
         Ok(Database {
             recursive_maps,
             mundane_maps,
@@ -211,83 +250,139 @@ impl Database {
         map: char,
         from: ([i32; 2], Direction),
         to: ([i32; 2], Direction),
-        recursion_level: usize,
+        distances: &HashMap<char, HashMap<Symmetric<Direction>, usize>>,
     ) -> Option<usize> {
-        // steps, (pos, dir)
+        let map = self.recursive_maps.get(&map)?;
         let mut queue: BTreeSet<(usize, ([i32; 2], Direction))> = BTreeSet::new();
         let mut seen: HashSet<([i32; 2], Direction)> = HashSet::new();
         queue.insert((0, from));
 
         while let Some((steps, (from_pos, from_dir))) = queue.pop_first() {
-            dbg!(map, from_pos, from_dir);
+            if !seen.insert((from_pos, from_dir)) {
+                continue;
+            }
+            let [i, j] = from_pos;
             if (from_pos, from_dir) == to {
                 return Some(steps);
             }
 
-            // get the steps it would take to go from one border of the current tile to another
-            let tile = *self.recursive_maps.get(&map)?.get(&from_pos)?;
+            let tile = *map.get(&from_pos)?;
             for next_dir in Direction::iter() {
                 if from_dir == next_dir {
                     continue;
                 }
-
-                let next = (from_pos, next_dir);
-                if seen.contains(&next) {
-                    continue;
+                if let Some(dist) = distances
+                    .get(&tile)?
+                    .get(&Symmetric::new(from_dir, next_dir))
+                {
+                    queue.insert((steps + dist, (from_pos, next_dir)));
                 }
-
-                seen.insert(next);
-
-                if recursion_level == 0 {
-                    if let Some(map) = self.mundane_maps.get(&tile) {
-                        if let Some(dist) = map.distances.get(&Symmetric::new(from_dir, next_dir)) {
-                            queue.insert((steps + dist, next));
-                        }
-                    }
-                } else {
-                    todo!()
-                };
             }
 
-            // get the steps it would take to walk from the current tile to the next tile in the
-            // recursive map
-            if let Some(map) = self.recursive_maps.get(&map) {
-                let [di, dj] = from_dir.dpos();
-                let next_pos = [from_pos[0] + di, from_pos[1] + dj];
-                let next_dir = from_dir.reverse();
-
-                if let Some(_) = map.get(&next_pos) {
-                    let next = (next_pos, next_dir);
-                    if seen.contains(&next) {
-                        continue;
-                    }
-                    seen.insert(next);
-                    queue.insert((steps + 1, next));
-                }
+            let [di, dj] = from_dir.dpos();
+            let next_pos = [i + di, j + dj];
+            if map.get(&next_pos).is_some() {
+                queue.insert((steps + 1, (next_pos, from_dir.reverse())));
             }
         }
 
         None
     }
 
-    fn solve(&self, recursion_level: usize) -> usize {
-        let map = self.recursive_maps.get(&'T').unwrap();
-
-        let ([imin, jmin], [imax, jmax]) = map.get_extent();
-
-        let mut min_steps = usize::MAX;
-        for i in imin..=imax {
-            if let Some(steps) = self.get_steps(
-                'T',
-                ([i, jmin], Direction::West),
-                ([i, jmax], Direction::East),
-                recursion_level,
-            ) {
-                min_steps = usize::min(min_steps, steps);
+    // A block has many boundary openings, but the input is structured so that
+    // every non-central one is disconnected from all other boundary openings.
+    // Check this at each level rather than silently assuming it for any input.
+    fn check_boundary(
+        &self,
+        name: char,
+        distances: &HashMap<char, HashMap<Symmetric<Direction>, usize>>,
+    ) -> Result<()> {
+        let map = &self.recursive_maps[&name];
+        let (_, [max, _]) = map.get_extent();
+        let middle = max / 2;
+        let mut seen = HashSet::new();
+        for i in 0..=max {
+            for j in 0..=max {
+                for dir in Direction::iter() {
+                    let start = ([i, j], dir);
+                    if seen.contains(&start) {
+                        continue;
+                    }
+                    let mut queue = VecDeque::from([start]);
+                    seen.insert(start);
+                    let mut boundary_count = 0;
+                    let mut off_center = false;
+                    while let Some(([r, c], side)) = queue.pop_front() {
+                        let [dr, dc] = side.dpos();
+                        let neighbor = [r + dr, c + dc];
+                        if map.get(&neighbor).is_none() {
+                            boundary_count += 1;
+                            off_center |= match side {
+                                Direction::North | Direction::South => c != middle,
+                                Direction::East | Direction::West => r != middle,
+                            };
+                        } else {
+                            let next = (neighbor, side.reverse());
+                            if seen.insert(next) {
+                                queue.push_back(next);
+                            }
+                        }
+                        let tile = map.get(&[r, c]).unwrap();
+                        for next_side in Direction::iter() {
+                            let next = ([r, c], next_side);
+                            if next_side != side
+                                && distances[tile].contains_key(&Symmetric::new(side, next_side))
+                                && seen.insert(next)
+                            {
+                                queue.push_back(next);
+                            }
+                        }
+                    }
+                    if boundary_count > 1 && off_center {
+                        bail!("Room '{name}' has a connected off-center boundary opening");
+                    }
+                }
             }
         }
+        Ok(())
+    }
 
-        min_steps
+    fn solve(&self, recursion_level: usize) -> Result<usize> {
+        let mut distances: HashMap<_, _> = self
+            .mundane_maps
+            .iter()
+            .map(|(&name, map)| (name, map.distances.clone()))
+            .collect();
+        for _ in 0..=recursion_level {
+            let mut next = HashMap::new();
+            for &name in self.recursive_maps.keys() {
+                self.check_boundary(name, &distances)?;
+                let (_, [max, _]) = self.recursive_maps[&name].get_extent();
+                let middle = max / 2;
+                let door = |dir| match dir {
+                    Direction::North => ([0, middle], dir),
+                    Direction::East => ([middle, max], dir),
+                    Direction::South => ([max, middle], dir),
+                    Direction::West => ([middle, 0], dir),
+                };
+                let mut room_distances = HashMap::new();
+                for from in Direction::iter() {
+                    for to in Direction::iter().filter(|&to| to > from) {
+                        if let Some(steps) = self.get_steps(name, door(from), door(to), &distances)
+                        {
+                            room_distances.insert(Symmetric::new(from, to), steps);
+                        }
+                    }
+                }
+                next.insert(name, room_distances);
+            }
+            distances = next;
+        }
+        distances
+            .get(&'T')
+            .and_then(|d| d.get(&Symmetric::new(Direction::West, Direction::East)))
+            .copied()
+            .context("No path across the workshop")
     }
 }
 
@@ -397,18 +492,19 @@ impl FromStr for Database {
             }
         }
 
-        if let ParserState::ExpectMundaneMap {
-            name,
-            recursive_map,
-            lines,
-        } = state
-        {
-            if !lines.is_empty() {
+        match state {
+            ParserState::ExpectMundaneMap {
+                name,
+                recursive_map,
+                lines,
+            } if !lines.is_empty() => {
                 let lines = lines.join("\n");
                 let mundane_map = lines.parse()?;
                 mundane_maps.insert(name, mundane_map);
                 recursive_maps.insert(name, recursive_map);
             }
+            ParserState::ExpectRoomLine => {}
+            _ => bail!("Incomplete room at end of input"),
         }
 
         Database::from_maps(recursive_maps, mundane_maps)
@@ -416,15 +512,13 @@ impl FromStr for Database {
 }
 
 fn main() -> Result<()> {
-    let db: Database = aoc::io::read_all("data/day12/example")?.parse()?;
+    let input = match std::env::args().nth(1) {
+        Some(path) => aoc::io::read_all(path.as_str())?,
+        None => aoc::io::read_all((2026, 12))?,
+    };
+    let db: Database = input.parse()?;
 
-    /*for (name, mm) in &db.mundane_maps {
-        println!("Room '{}':", name);
-        println!("{}", mm.map);
-        println!("Distances: {:?}", mm.distances);
-    }*/
-
-    let part1 = db.solve(0);
+    let part1 = db.solve(8)?;
 
     println!("{}: {}", "Part 1".green(), part1);
 
